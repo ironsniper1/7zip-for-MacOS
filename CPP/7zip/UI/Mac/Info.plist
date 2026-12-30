@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>7-Zip</string>
+  <key>CFBundleDisplayName</key><string>7-Zip</string>
+  <key>CFBundleIdentifier</key><string>io.github.ironsniper1.7zip</string>
+  <key>CFBundleExecutable</key><string>7-Zip</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHumanReadableCopyright</key><string>7-Zip engine: Copyright © 1999-2026 Igor Pavlov. See License.txt in the app. Unofficial Mac interface.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Archive</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>7z</string><string>zip</string><string>zipx</string><string>rar</string><string>tar</string>
+        <string>gz</string><string>tgz</string><string>bz2</string><string>tbz</string><string>tbz2</string>
+        <string>xz</string><string>txz</string><string>zst</string><string>tzst</string><string>lzma</string>
+        <string>lzh</string><string>lha</string><string>arj</string><string>cab</string><string>iso</string>
+        <string>wim</string><string>xar</string><string>cpio</string><string>rpm</string><string>deb</string>
+        <string>001</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>
