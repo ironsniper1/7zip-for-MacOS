@@ -130,6 +130,12 @@ public:
 
 #endif
 
+#if defined(__APPLE__) && defined(SUPPORT_ALT_STREAMS)
+/* macOS has no "file:stream" paths. Alternate streams of archive items
+   are written as extended attributes of the parent file. */
+#define Z7_USE_MAC_XATTR
+#endif
+
 #ifdef SUPPORT_ALT_STREAMS
 
 struct CIndexToPathPair
@@ -568,6 +574,27 @@ private:
 
   #ifdef SUPPORT_ALT_STREAMS
   CObjectVector<CIndexToPathPair> _renamedFiles;
+  #endif
+
+  #ifdef Z7_USE_MAC_XATTR
+  struct CPendingXattr
+  {
+    UInt32 ParentIndex;
+    FString ParentPath;
+    FString StreamPath;  // "file:stream" path for fallback
+    AString Name;
+    CByteBuffer Data;
+  };
+
+  CObjectVector<CPendingXattr> _pendingXattrs;
+  CRecordVector<UInt32> _skippedFiles; // sorted indexes of items that were not extracted
+  UInt64 _pendingXattrs_Size;
+  CPendingXattr _xattr; // current item
+  CDynBufSeqOutStream *_xattrStreamSpec;
+  CMyComPtr<ISequentialOutStream> _xattrStream;
+
+  bool Open_XattrStream(const FString &fullProcessedPath);
+  HRESULT WritePendingXattrs();
   #endif
 
   // call it after Init()

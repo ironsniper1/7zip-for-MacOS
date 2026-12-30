@@ -7,6 +7,13 @@
 
 // #include <stdio.h>
 
+#ifdef __APPLE__
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/xattr.h>
+#endif
+
 #include "../../../../C/Alloc.h"
 #include "../../../../C/CpuArch.h"
 
@@ -339,6 +346,12 @@ void CArchiveExtractCallback::Init(
 
 #ifdef SUPPORT_ALT_STREAMS
   _renamedFiles.Clear();
+#endif
+#ifdef Z7_USE_MAC_XATTR
+  _pendingXattrs.Clear();
+  _pendingXattrs_Size = 0;
+  _skippedFiles.Clear();
+  _xattrStream.Release();
 #endif
 
   _ntOptions = ntOptions;
@@ -1400,6 +1413,137 @@ HRESULT CArchiveExtractCallback::CheckExistFile(FString &fullProcessedPath, bool
 
 
 
+#ifdef Z7_USE_MAC_XATTR
+
+// larger streams are written to "file:stream" files
+static const UInt32 k_Xattr_Size_MAX = (UInt32)1 << 26;
+static const UInt32 k_Xattrs_TotalSize_MAX = (UInt32)1 << 28;
+
+// these attributes are maintained by the system and can't be restored
+static bool IsSystemXattr(const AString &name)
+{
+  return name.IsPrefixedBy("com.apple.system.")
+      || name.IsEqualTo("com.apple.provenance")
+      || name.IsEqualTo("com.apple.rootless")
+      || name.IsEqualTo("com.apple.decmpfs");
+}
+
+bool CArchiveExtractCallback::Open_XattrStream(const FString &fullProcessedPath)
+{
+  if (!_item.IsAltStream
+      || _item.ParentIndex == (UInt32)(Int32)-1
+      || _item.IsDir
+      || _isSplit
+      || !_curSize_Defined
+      || _curSize > k_Xattr_Size_MAX
+      || _curSize + _pendingXattrs_Size > k_Xattrs_TotalSize_MAX)
+    return false;
+
+  // the path has no colon in some path modes, and we write usual file in such cases
+  UString s (_item.AltStreamName);
+  Correct_AltStream_Name(s);
+  FString suffix;
+  suffix.Add_Colon();
+  suffix += us2fs(s);
+  if (suffix.Len() == 1
+      || fullProcessedPath.Len() <= suffix.Len()
+      || !StringsAreEqual_Ascii(fullProcessedPath.RightPtr(suffix.Len()), suffix))
+    return false;
+
+  _xattr.ParentIndex = _item.ParentIndex;
+  _xattr.StreamPath = fullProcessedPath;
+  _xattr.ParentPath = fullProcessedPath.Left(fullProcessedPath.Len() - suffix.Len());
+  _xattr.Name = us2fs(_item.AltStreamName);
+  if (_xattr.Name.IsEqualTo("rsrc")) // name of resource fork in HFS handler
+    _xattr.Name = "com.apple.ResourceFork";
+
+  _xattrStreamSpec = new CDynBufSeqOutStream;
+  _xattrStream = _xattrStreamSpec;
+  _xattrStreamSpec->Init();
+  return true;
+}
+
+
+static bool SetXattr(const FString &path, const AString &name, const CByteBuffer &data)
+{
+  struct stat st;
+  if (lstat(path, &st) != 0)
+    return false;
+  int res = setxattr(path, name, data, data.Size(), 0, XATTR_NOFOLLOW);
+  int err = errno;
+  // the owner needs write permission to set attribute, but file can be read-only
+  if (res != 0 && err == EACCES
+      && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))
+      && (st.st_mode & S_IWUSR) == 0
+      && lchmod(path, (st.st_mode & 07777) | S_IWUSR) == 0)
+  {
+    res = setxattr(path, name, data, data.Size(), 0, XATTR_NOFOLLOW);
+    err = errno;
+    if (lchmod(path, st.st_mode & 07777) != 0)
+      return false;
+  }
+  if (res != 0)
+  {
+    errno = err;
+    return false;
+  }
+  // macOS changes modification time of file, if we set resource fork
+  const struct timespec times[2] = { st.st_atimespec, st.st_mtimespec };
+  return utimensat(AT_FDCWD, path, times, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
+
+/* We call it after all files were written, because the archive can contain
+   the stream before its parent file.
+   We call it before SetPostLinks(), so we don't follow links from archive. */
+HRESULT CArchiveExtractCallback::WritePendingXattrs()
+{
+  FOR_VECTOR (i, _pendingXattrs)
+  {
+    CPendingXattr &x = _pendingXattrs[i];
+    if (_skippedFiles.FindInSorted(x.ParentIndex) != -1)
+      continue;
+    const int renIndex = _renamedFiles.FindInSorted(CIndexToPathPair(x.ParentIndex));
+    if (renIndex != -1)
+      x.ParentPath = _renamedFiles[(unsigned)renIndex].Path;
+
+    if (SetXattr(x.ParentPath, x.Name, x.Data))
+      continue;
+    const int err = errno;
+    if (err == ENOENT         // parent file was not extracted
+        || err == ENOTSUP
+        || err == ENAMETOOLONG
+        || err == E2BIG)
+    {
+      // we keep the data in "file:stream" file
+      NIO::COutFile file;
+      const bool isOpen = (_overwriteMode == NExtract::NOverwriteMode::kOverwrite) ?
+          file.Create_ALWAYS(x.StreamPath) :
+          file.Create_NEW(x.StreamPath);
+      if (!isOpen)
+      {
+        if (errno == EEXIST && _overwriteMode == NExtract::NOverwriteMode::kSkip)
+          continue;
+        RINOK(SendMessageError_with_LastError(kCantOpenOutFile, x.StreamPath))
+        continue;
+      }
+      if (!file.WriteFull(x.Data, x.Data.Size()) || !file.Close())
+      {
+        RINOK(SendMessageError_with_LastError("Cannot write output file", x.StreamPath))
+      }
+      continue;
+    }
+    errno = err;
+    RINOK(SendMessageError_with_LastError("Cannot set extended attribute", x.StreamPath))
+  }
+  _pendingXattrs.Clear();
+  _pendingXattrs_Size = 0;
+  return S_OK;
+}
+
+#endif // Z7_USE_MAC_XATTR
+
+
 /*
 return:
   needExit = false: caller will     use (outStreamLoc) and _hashStreamSpec
@@ -1478,9 +1622,24 @@ HRESULT CArchiveExtractCallback::GetExtractStream(CMyComPtr<ISequentialOutStream
 
   if (!_isSplit)
   {
+    #ifdef Z7_USE_MAC_XATTR
+    if (!isAnti && Open_XattrStream(fullProcessedPath))
+    {
+      _diskFilePath = _xattr.ParentPath;
+      outStreamLoc = _xattrStream;
+      needExit = false;
+      return S_OK;
+    }
+    #endif
     RINOK(CheckExistFile(fullProcessedPath, needExit))
     if (needExit)
+    {
+      #ifdef Z7_USE_MAC_XATTR
+      if (!_item.IsAltStream)
+        _skippedFiles.AddToUniqueSorted(index);
+      #endif
       return S_OK;
+    }
     needExit = true;
   }
   
@@ -1739,6 +1898,9 @@ Z7_COM7F_IMF(CArchiveExtractCallback::GetStream(const UInt32 index, ISequentialO
 
   _outFileStream.Release();
   _bufPtrSeqOutStream.Release();
+#ifdef Z7_USE_MAC_XATTR
+  _xattrStream.Release();
+#endif
 
   _encrypted = false;
   _isSplit = false;
@@ -2915,6 +3077,22 @@ Z7_COM7F_IMF(CArchiveExtractCallback::SetOperationResult(Int32 opRes))
   #endif // Z7_SFX
 
   RINOK(CloseReparseAndFile())
+
+#ifdef Z7_USE_MAC_XATTR
+  if (_xattrStream)
+  {
+    _curSize = _xattrStreamSpec->GetSize();
+    _curSize_Defined = true;
+    if (opRes == NArchive::NExtract::NOperationResult::kOK && !IsSystemXattr(_xattr.Name))
+    {
+      _xattrStreamSpec->CopyToBuffer(_xattr.Data);
+      _pendingXattrs.Add(_xattr);
+      _pendingXattrs_Size += _xattr.Data.Size();
+    }
+    _xattr.Data.Free();
+    _xattrStream.Release();
+  }
+#endif
   
 #ifdef Z7_USE_SECURITY_CODE
   RINOK(SetSecurityInfo(_index, _diskFilePath))
@@ -3286,6 +3464,13 @@ HRESULT CArchiveExtractCallback::CloseArc()
 {
   // we call CloseReparseAndFile() here because we can have non-closed file in some cases?
   HRESULT res = CloseReparseAndFile();
+#ifdef Z7_USE_MAC_XATTR
+  {
+    const HRESULT res2 = WritePendingXattrs();
+    if (res == S_OK)
+      res = res2;
+  }
+#endif
 #ifdef SUPPORT_LINKS
   {
     const HRESULT res2 = SetPostLinks();
